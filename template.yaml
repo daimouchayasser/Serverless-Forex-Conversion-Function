@@ -1,0 +1,247 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: 'Serverless Forex Conversion Function with API Gateway'
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 256
+    Runtime: python3.11
+    Environment:
+      Variables:
+        LOG_LEVEL: INFO
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    Description: Deployment stage (dev, staging, prod)
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+
+Resources:
+  # Lambda Function
+  ForexConversionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'forex-conversion-${Stage}'
+      CodeUri: .
+      Handler: lambda_function.lambda_handler
+      Description: 'Converts currency amounts using real-time exchange rates'
+      Environment:
+        Variables:
+          STAGE: !Ref Stage
+      Policies:
+        - CloudWatchLogsFullAccess
+        - CloudWatchMetricsFullAccess
+      Events:
+        ConvertApi:
+          Type: Api
+          Properties:
+            Path: /convert
+            Method: get
+            RestApiId: !Ref ForexConversionApi
+        OptionsApi:
+          Type: Api
+          Properties:
+            Path: /convert
+            Method: options
+            RestApiId: !Ref ForexConversionApi
+
+  # API Gateway
+  ForexConversionApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub 'forex-conversion-api-${Stage}'
+      StageName: !Ref Stage
+      Cors:
+        AllowMethods: "'GET,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+      DefinitionBody:
+        openapi: '3.0.1'
+        info:
+          title: 'Forex Conversion API'
+          version: '1.0.0'
+          description: 'API for converting currency amounts using real-time exchange rates'
+        paths:
+          /convert:
+            get:
+              summary: 'Convert currency amount'
+              description: 'Convert an amount from one currency to another using real-time exchange rates'
+              parameters:
+                - name: from
+                  in: query
+                  required: true
+                  schema:
+                    type: string
+                    example: 'USD'
+                  description: 'Source currency code (ISO 4217)'
+                - name: to
+                  in: query
+                  required: true
+                  schema:
+                    type: string
+                    example: 'EUR'
+                  description: 'Target currency code (ISO 4217)'
+                - name: amount
+                  in: query
+                  required: true
+                  schema:
+                    type: number
+                    example: 100
+                  description: 'Amount to convert'
+              responses:
+                '200':
+                  description: 'Successful conversion'
+                  content:
+                    application/json:
+                      schema:
+                        type: object
+                        properties:
+                          from_currency:
+                            type: string
+                            example: 'USD'
+                          to_currency:
+                            type: string
+                            example: 'EUR'
+                          original_amount:
+                            type: number
+                            example: 100
+                          exchange_rate:
+                            type: number
+                            example: 0.85
+                          converted_amount:
+                            type: number
+                            example: 85
+                          timestamp:
+                            type: string
+                            example: '12345678-1234-1234-1234-123456789012'
+                '400':
+                  description: 'Bad request - missing or invalid parameters'
+                  content:
+                    application/json:
+                      schema:
+                        type: object
+                        properties:
+                          error:
+                            type: string
+                            example: 'Missing required parameters'
+                          statusCode:
+                            type: integer
+                            example: 400
+                '500':
+                  description: 'Internal server error'
+                  content:
+                    application/json:
+                      schema:
+                        type: object
+                        properties:
+                          error:
+                            type: string
+                            example: 'Internal server error'
+                          statusCode:
+                            type: integer
+                            example: 500
+            options:
+              summary: 'CORS preflight'
+              responses:
+                '200':
+                  description: 'CORS preflight response'
+                  headers:
+                    Access-Control-Allow-Origin:
+                      schema:
+                        type: string
+                    Access-Control-Allow-Methods:
+                      schema:
+                        type: string
+                    Access-Control-Allow-Headers:
+                      schema:
+                        type: string
+
+  # CloudWatch Log Group
+  ForexConversionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/forex-conversion-${Stage}'
+      RetentionInDays: 14
+
+  # CloudWatch Dashboard
+  ForexConversionDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub 'ForexConversion-${Stage}'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/Lambda", "Invocations", "FunctionName", "${ForexConversionFunction}" ],
+                  [ ".", "Errors", ".", "." ],
+                  [ ".", "Duration", ".", "." ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "Lambda Function Metrics",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "ForexConversion", "ConversionCount", "FromCurrency", "USD", "ToCurrency", "EUR" ],
+                  [ ".", ".", ".", "USD", ".", "GBP" ],
+                  [ ".", ".", ".", "EUR", ".", "USD" ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "Currency Conversion Counts",
+                "period": 300
+              }
+            }
+          ]
+        }
+
+Outputs:
+  # API Gateway URL
+  ApiUrl:
+    Description: 'API Gateway endpoint URL'
+    Value: !Sub 'https://${ForexConversionApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/convert'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiUrl'
+
+  # Lambda Function ARN
+  LambdaFunctionArn:
+    Description: 'Lambda Function ARN'
+    Value: !GetAtt ForexConversionFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-LambdaArn'
+
+  # CloudWatch Dashboard URL
+  DashboardUrl:
+    Description: 'CloudWatch Dashboard URL'
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${ForexConversionDashboard}'
+    Export:
+      Name: !Sub '${AWS::StackName}-DashboardUrl'
+
+  # Example Usage
+  ExampleUsage:
+    Description: 'Example API call'
+    Value: !Sub 'curl "${ApiUrl}?from=USD&to=EUR&amount=100"'
+    Export:
+      Name: !Sub '${AWS::StackName}-ExampleUsage'
